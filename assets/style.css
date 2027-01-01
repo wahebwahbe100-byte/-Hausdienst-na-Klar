@@ -113,8 +113,6 @@ p{color:var(--tone);line-height:1.65}
 .scene.is-active{opacity:1;z-index:1}
 .hero-images:after{content:"";z-index:2;background:linear-gradient(90deg,rgba(4,26,17,.83),rgba(4,27,17,.65) 29%,rgba(2,27,15,.50) 48%,rgba(4,25,11,.04) 70%,transparent),linear-gradient(0deg,#00190f4d,transparent 30%)}
 .hero-in{min-height:clamp(535px,42.7vw,740px);display:flex;align-items:center;position:relative;padding-block:62px 82px}
-.slide-copy{animation:enter .5s ease both}
-@keyframes enter{from{transform:translateY(8px);opacity:0}to{transform:none;opacity:1}}
 .hero :is(h1,h2){font-size:clamp(3.75rem,5.55vw,5.85rem);line-height:1.055;letter-spacing:-.054em;text-wrap:initial;hyphens:none}
 .hero :is(h1,h2) span{display:block;color:#9beb9f}
 .hero p{font-size:clamp(1.15rem,1.47vw,1.41rem);line-height:1.5;letter-spacing:-.009em;max-width:27em;margin:23px 0 32px;color:#fff;text-wrap:pretty}
@@ -640,9 +638,18 @@ html{scroll-behavior:auto}*,*::after,*::before{transition:none!important;animati
   .hero p{margin-block:14px 18px}
 }
 
-/* Only the opacity changes on image blocks. No nested zoom or scroll offset. */
+/* Reveal the caption in reading order. Keep the hero picture and controls stable. */
 @media screen and (prefers-reduced-motion:no-preference){
-  .reveal-wait{opacity:.22}
-  :is(.card,.about-photo,.contact-img,.service-pic).reveal-wait{opacity:.48}
-  .reveal-wait:focus-within{opacity:1}
+  @keyframes hero-arrival {
+    from{opacity:0;transform:translate3d(0,18px,0)}
+    to{opacity:1;transform:translate3d(0,0,0)}
+  }
+  .slide-copy:not([hidden]) > :is(.hero-topic,h1,h2,p,.hero-buttons){
+    animation:hero-arrival .9s cubic-bezier(.22,1,.36,1) var(--hero-lag,0ms) backwards;
+  }
+  .hero .slide-copy:not([hidden]) > :is(h1,h2){--hero-lag:85ms}
+  .hero .slide-copy:not([hidden]) > p{--hero-lag:175ms}
+  .hero .slide-copy:not([hidden]) > .hero-buttons{--hero-lag:265ms}
+  .hero-buttons:focus-within{opacity:1!important;transform:none!important}
+  .reveal-wait:not(:focus-within){opacity:0}
 }

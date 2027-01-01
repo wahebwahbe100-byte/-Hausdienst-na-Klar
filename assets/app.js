@@ -8,86 +8,118 @@ function init(params){
   controller=new AbortController();
   const on=(el,event,handler,options={})=>el?.addEventListener(event,handler,{...options,signal:controller.signal});
   const page=$("main").dataset.page;
-  // Leave wheel, touch and keyboard scrolling to the browser. Prepare only
-  // content below the first viewport, before it can come into view.
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  const narrow = matchMedia("(max-width:760px)");
-  const targets = [
+  // Native scrolling. Reveal each section once, after its leading edge is visible.
+  const reduced=matchMedia("(prefers-reduced-motion: reduce)");
+  const narrow=matchMedia("(max-width:760px)");
+  const targets=[
     ".section-top, .cards > .card, .rest-list > a, .catalog-action",
-    ".about-photo, .copy > *, #ablauf .center, .step",
-    ".promise-intro, .promises > li, .scope-head, .scope-columns > div",
+    ".about-photo, .copy, #ablauf .center, .step",
+    ".promise-intro > *, .promises > li, .scope-head, .scope-columns > div",
     ".questions > div:first-child, .questions details, .cta .wrap, .foot-grid > div, footer .base",
-    ".service-main > div:first-child > p, .checks > li, .service-main > div:first-child > .btn, .service-pic",
+    ".service-main > div:first-child > p, .checks > li, .service-main > div:first-child > .btn",
     ".contact-img, .form-area, .legal > h2, .legal > p"
   ].join(",");
-  const pending = new Set(), running = new Map();
-  let revealObserver, setup;
-  function showNow(el) {
-    if(pending.delete(el)){
-      revealObserver.unobserve(el);
+  const waiting=new Set(), active=new Map();
+  let observer, setup;
+  function showNow(el){
+    if(waiting.delete(el)){
+      observer.unobserve(el);
       el.classList.remove("reveal-wait");
     }
-    running.get(el)?.cancel();
-    running.delete(el);
+    active.get(el)?.cancel();
+    active.delete(el);
   }
   function stopReveals(){
     cancelAnimationFrame(setup);
-    revealObserver?.disconnect();
-    pending.forEach(showNow);
-    running.forEach((effect,el)=>showNow(el));
+    observer?.disconnect();
+    waiting.forEach(showNow);
+    active.forEach((effect,el)=>showNow(el));
   }
-  function reveal(entries) {
-    const rows = new Map();
-    const mobile = narrow.matches;
-    const viewport = document.documentElement.clientHeight;
+  function enter(entries){
+    const viewport=document.documentElement.clientHeight;
+    const compact=narrow.matches;
+    const rows=new Map();
     for(const entry of entries){
       const el=entry.target;
-      if(!entry.isIntersecting || !pending.has(el))continue;
+      if(!waiting.has(el) || !entry.isIntersecting)continue;
       const top=entry.boundingClientRect.top;
+      if(entry.intersectionRatio<.04 && top>viewport*.6)continue;
       showNow(el);
-      // A quick swipe or anchor jump can skip the entrance zone.
-      if(top<viewport*.67 || reduced.matches || el.matches(":focus-within"))continue;
-      const media=el.matches(".card,.about-photo,.contact-img,.service-pic");
+      // A fast fling or a deep link should never leave a blank reading area.
+      if(top<viewport*.55 || reduced.matches || el.matches(":focus-within"))continue;
+
+      // Stagger neighbours in the same row, never a stack of mobile cards.
       const prev=rows.get(el.parentElement);
       const column=prev && Math.abs(prev.top-top)<8 ? prev.column+1 : 0;
       rows.set(el.parentElement,{top,column});
-      const delay=mobile ? 0 : Math.min(column,2)*65;
-      // The picture and its clipping edge stay fixed together.
-      const frames=media ? [{opacity:.48},{opacity:1}] : [
-        {opacity:.22,transform:"translateY("+(mobile?7:12)+"px)"},
-        {opacity:1,transform:"translateY(0)"}
-      ];
-      const effect=el.animate(frames,{
-        duration:mobile ? 440 : 590, delay, fill:"backwards", easing:"cubic-bezier(.22,.68,.32,1)"
+      const step=el.matches(".step");
+      const delay=Math.min(column,3)*(step ? 130 : 95);
+      let x=0, y=compact?24:34;
+      if(el.matches(".cardbody, .checks li, .questions details"))y=compact?16:22;
+      if(!compact){
+        const inset=innerWidth>940?30:16;
+        if(el.matches(".about-photo, .contact-img, .questions > div:first-child"))x=-inset;
+        if(el.matches(".copy, .form-area, .questions details, .step"))x=inset;
+        if(x)y=12;
+      }
+      if(el.matches("footer .base"))y=0;
+      // Move the entire card together. No zoom or separate image transform.
+      const effect=el.animate([
+        {opacity:0,transform:"translate3d("+x+"px,"+y+"px,0)"},
+        {opacity:1,transform:"translate3d(0,0,0)"}
+      ],{
+        duration:step&&!compact?1360:el.matches(".cardbody, .checks li")?850:1100,
+        delay,fill:"backwards",easing:"cubic-bezier(.22,1,.36,1)"
       });
-      running.set(el,effect);
-      effect.onfinish=effect.oncancel=()=>running.delete(el);
+      active.set(el,effect);
+      effect.oncancel=effect.onfinish=()=>active.delete(el);
     }
   }
-  function initReveals(){
+  function prepare(){
     stopReveals();
-    if(reduced.matches || !("IntersectionObserver" in window) || !Element.prototype.animate)return;
-    revealObserver=new IntersectionObserver(reveal,{rootMargin:"0px 0px 36px 0px"});
+    if(reduced.matches || !window.IntersectionObserver || !Element.prototype.animate)return;
+    const edge=Math.max(12,Math.min(32,Math.round(innerHeight*.03)));
+    observer=new IntersectionObserver(enter,{
+      rootMargin:"0px 0px -"+edge+"px 0px",threshold:[0,.04]
+    });
     setup=requestAnimationFrame(()=>{
       const bottom=Math.max(innerHeight,document.documentElement.clientHeight);
-      const below=$$(targets).filter(el=>{
-        const box=el.getBoundingClientRect();
-        return box.height>0 && box.top>=bottom && !el.matches(":focus-within");
-      });
-      for(const el of below){
-        pending.add(el);
-        el.classList.add("reveal-wait");
-        revealObserver.observe(el);
+      const pictures=narrow.matches?".service-pic > *":".service-pic";
+      // Never hide anything already painted. If the first row of photos
+      // peeks above the fold, animate just the text that is still below it.
+      for(let el of $$(targets+", "+pictures)){
+        let r=el.getBoundingClientRect();
+        if(el.matches(".card") && r.top<bottom && r.bottom>bottom){
+          el=el.querySelector(".cardbody");
+          if(!el)continue;
+          r=el.getBoundingClientRect();
+        }
+        if(r.height && r.top>=bottom && !el.matches(":focus-within"))waiting.add(el);
       }
+      waiting.forEach(el=>{
+        // Decode downloaded photos before their first visible frame. Leave
+        // lazy images to the browser and never hold up the text on a slow link.
+        for(const img of el.querySelectorAll("img")){
+          if(!img.decode)continue;
+          const ready=()=>img.decode().catch(()=>{});
+          if(img.complete)ready();
+          else on(img,"load",ready,{once:true});
+        }
+        el.classList.add("reveal-wait");
+        observer.observe(el);
+      });
     });
   }
-  initReveals();
+  prepare();
   controller.signal.addEventListener("abort",stopReveals,{once:true});
-  on(reduced,"change",initReveals);
+  on(reduced,"change",prepare);
   on(window,"pagehide",stopReveals);
   on(document,"focusin",event=>{
     const item=event.target.closest(targets);
-    if(item)showNow(item);
+    if(!item)return;
+    showNow(item);
+    const body=item.querySelector(".cardbody");
+    if(body)showNow(body);
   });
 
   const nav=$("#nav"), toggle=$("#hamburger"), drop=$(".navdrop"), menu=$("#service-menu");
@@ -283,7 +315,7 @@ function init(params){
   } else if(!["impressum","datenschutz","kontakt"].includes(page))activate("leistungen");
   const filters=$$("[data-category]");
   filters.forEach(btn=>on(btn,"click",()=>{
-    $$(".cards.catalog .card").forEach(showNow);
+    $$(".cards.catalog .card, .cards.catalog .cardbody").forEach(showNow);
     filters.forEach(b=>b.setAttribute("aria-pressed",String(b===btn)));
     $$("[data-group]").forEach(card=>{card.hidden=btn.dataset.category!=="Alle"&&card.dataset.group!==btn.dataset.category;});
   }));
