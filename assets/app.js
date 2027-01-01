@@ -8,125 +8,87 @@ function init(params){
   controller=new AbortController();
   const on=(el,event,handler,options={})=>el?.addEventListener(event,handler,{...options,signal:controller.signal});
   const page=$("main").dataset.page;
-  // Keep the initial view intact. Reveal each remaining item just once.
+  // Leave wheel, touch and keyboard scrolling to the browser. Prepare only
+  // content below the first viewport, before it can come into view.
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  const running = new Set();
-  let observer, frame = 0, target = 0, position = 0, last = 0;
-  function cancelGlide() {
-    if (frame) cancelAnimationFrame(frame);
-    frame = 0;
+  const narrow = matchMedia("(max-width:760px)");
+  const targets = [
+    ".section-top, .cards > .card, .rest-list > a, .catalog-action",
+    ".about-photo, .copy > *, #ablauf .center, .step",
+    ".promise-intro, .promises > li, .scope-head, .scope-columns > div",
+    ".questions > div:first-child, .questions details, .cta .wrap, .foot-grid > div, footer .base",
+    ".service-main > div:first-child > p, .checks > li, .service-main > div:first-child > .btn, .service-pic",
+    ".contact-img, .form-area, .legal > h2, .legal > p"
+  ].join(",");
+  const pending = new Set(), running = new Map();
+  let revealObserver, setup;
+  function showNow(el) {
+    if(pending.delete(el)){
+      revealObserver.unobserve(el);
+      el.classList.remove("reveal-wait");
+    }
+    running.get(el)?.cancel();
+    running.delete(el);
   }
-  function stopMotion() {
-    cancelGlide();
-    observer?.disconnect();
-    for (const effect of running) effect.cancel();
-    running.clear();
+  function stopReveals(){
+    cancelAnimationFrame(setup);
+    revealObserver?.disconnect();
+    pending.forEach(showNow);
+    running.forEach((effect,el)=>showNow(el));
   }
-  controller.signal.addEventListener("abort", stopMotion, {once:true});
-  on(reduced, "change", stopMotion);
-  if (!reduced.matches && "IntersectionObserver" in window && Element.prototype.animate) {
-    const groups = [
-      ".section-top > *, .cards > .card, .rest-list > a",
-      ".about-photo, .copy > *, #ablauf .center > *, .step",
-      ".promise-intro > *, .promises > li",
-      ".scope-head, .scope-columns > div, .questions > div:first-child > *, .questions details",
-      ".cta .wrap > *, .foot-grid > div, footer .base",
-      ".service-main > div:first-child > p, .checks > li, .service-main > div:first-child > .btn, .service-pic > div",
-      ".contact-img, .form-area, .legal > h2, .legal > p"
-    ];
-    observer = new IntersectionObserver(entries => {
-      const sequence = new Map();
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        const el = entry.target;
-        observer.unobserve(el);
-        const box = entry.boundingClientRect;
-        if (reduced.matches || box.top < innerHeight * .42 || el.matches(":focus-within")) continue;
-        const group = el.parentElement;
-        const previous = sequence.get(group);
-        const order = previous ? previous.order + 1 : 0;
-        sequence.set(group, {order, top:box.top});
-        const isRow = previous && Math.abs(box.top - previous.top) < 12;
-        const delay = Math.min(3, order) * (isRow ? 85 : 55);
-        const photo = el.matches(".about-photo,.contact-img");
-        const distance = innerWidth <= 760 ? 18 : 28;
-        const start = {opacity:0,translate:"0 "+distance+"px"};
-        const end = {opacity:1,translate:"0 0"};
-        if (photo) { start.scale = "0.98"; end.scale = "1"; }
-        const effect = el.animate([start, end], {
-          duration:photo ? 880 : (el.matches(".card,.step") ? 760 : 640),
-          delay, fill:"backwards", easing:"cubic-bezier(.2,.8,.25,1)"
-        });
-        running.add(effect);
-        effect.onfinish = effect.oncancel = () => running.delete(effect);
-      }
-    }, {rootMargin:"0px 0px 6px 0px"});
-    // The local preview restores its scroll position as each page opens.
-    const setup = requestAnimationFrame(() => {
-      if (reduced.matches) return;
-      const visibleBottom = innerHeight;
-      for (const el of $$(groups.join(","))) {
-        if (el.getBoundingClientRect().top >= visibleBottom) observer.observe(el);
+  function reveal(entries) {
+    const rows = new Map();
+    const mobile = narrow.matches;
+    const viewport = document.documentElement.clientHeight;
+    for(const entry of entries){
+      const el=entry.target;
+      if(!entry.isIntersecting || !pending.has(el))continue;
+      const top=entry.boundingClientRect.top;
+      showNow(el);
+      // A quick swipe or anchor jump can skip the entrance zone.
+      if(top<viewport*.67 || reduced.matches || el.matches(":focus-within"))continue;
+      const media=el.matches(".card,.about-photo,.contact-img,.service-pic");
+      const prev=rows.get(el.parentElement);
+      const column=prev && Math.abs(prev.top-top)<8 ? prev.column+1 : 0;
+      rows.set(el.parentElement,{top,column});
+      const delay=mobile ? 0 : Math.min(column,2)*65;
+      // The picture and its clipping edge stay fixed together.
+      const frames=media ? [{opacity:.48},{opacity:1}] : [
+        {opacity:.22,transform:"translateY("+(mobile?7:12)+"px)"},
+        {opacity:1,transform:"translateY(0)"}
+      ];
+      const effect=el.animate(frames,{
+        duration:mobile ? 440 : 590, delay, fill:"backwards", easing:"cubic-bezier(.22,.68,.32,1)"
+      });
+      running.set(el,effect);
+      effect.onfinish=effect.oncancel=()=>running.delete(el);
+    }
+  }
+  function initReveals(){
+    stopReveals();
+    if(reduced.matches || !("IntersectionObserver" in window) || !Element.prototype.animate)return;
+    revealObserver=new IntersectionObserver(reveal,{rootMargin:"0px 0px 36px 0px"});
+    setup=requestAnimationFrame(()=>{
+      const bottom=Math.max(innerHeight,document.documentElement.clientHeight);
+      const below=$$(targets).filter(el=>{
+        const box=el.getBoundingClientRect();
+        return box.height>0 && box.top>=bottom && !el.matches(":focus-within");
+      });
+      for(const el of below){
+        pending.add(el);
+        el.classList.add("reveal-wait");
+        revealObserver.observe(el);
       }
     });
-    controller.signal.addEventListener("abort", () => cancelAnimationFrame(setup), {once:true});
-    on(document,"focusin",event=>{
-      for (const effect of running) {
-        if (effect.effect.target.contains(event.target)) effect.finish();
-      }
-    });
   }
-
-  // Ease discrete wheel notches and arrow keys. Leave touch, trackpad,
-  // native scroll areas, shortcuts and form controls to the browser.
-  function glide(now) {
-    if (Math.abs(scrollY - position) > 2 || reduced.matches) {
-      cancelGlide();
-      return;
-    }
-    const dt = Math.min(50, Math.max(1, now - last));
-    last = now;
-    position += (target - position) * (1 - Math.exp(-dt / 90));
-    if (Math.abs(target - position) < .6) position = target;
-    window.scrollTo({top: position, behavior:"instant"});
-    frame = position === target ? 0 : requestAnimationFrame(glide);
-  }
-  function move(event, amount) {
-    if (reduced.matches || event.defaultPrevented || !event.cancelable ||
-        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-        event.target.closest?.('input,textarea,select,[contenteditable],dialog,#service-menu,#nav.open,[role="slider"]')) {
-      cancelGlide();
-      return;
-    }
-    const y = scrollY;
-    const maxY = Math.max(0, document.documentElement.scrollHeight - innerHeight);
-    const base = frame && (target - y) * amount > 0 ? target : y;
-    const next = Math.max(0, Math.min(maxY, base + amount));
-    if (next === y) { cancelGlide(); return; }
-    event.preventDefault();
-    target = next;
-    if (!frame) {
-      position = y;
-      last = performance.now() - 8;
-      frame = requestAnimationFrame(glide);
-    }
-  }
-  on(window, "wheel", event => {
-    const mode = event.deltaMode, dy = event.deltaY;
-    const notch = mode === 1 || (mode === 0 && Math.abs(dy) >= 80 &&
-        Number.isInteger(dy) && (dy % 100 === 0 || dy % 120 === 0));
-    if (!notch || !dy || event.deltaX) { cancelGlide(); return; }
-    move(event, mode === 1 ? dy * 32 : dy);
-  }, {passive:false});
-  on(window, "keydown", event => {
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      const pixels = event.repeat ? 34 : 68;
-      move(event, event.key === "ArrowDown" ? pixels : -pixels);
-    } else cancelGlide();
+  initReveals();
+  controller.signal.addEventListener("abort",stopReveals,{once:true});
+  on(reduced,"change",initReveals);
+  on(window,"pagehide",stopReveals);
+  on(document,"focusin",event=>{
+    const item=event.target.closest(targets);
+    if(item)showNow(item);
   });
-  for (const type of ["pointerdown","touchstart","hashchange","resize","pagehide","blur"]) {
-    on(window, type, cancelGlide, {passive:true});
-  }
 
   const nav=$("#nav"), toggle=$("#hamburger"), drop=$(".navdrop"), menu=$("#service-menu");
   const services=drop.closest(".nav-services");
@@ -204,17 +166,16 @@ function init(params){
     rotation.type="button";
     rotation.className="rotate-slides";
     $(".next").before(rotation);
-    let timer,paused=reduced.matches;
+    let timer,paused=reduced.matches, inView=true;
     const cancelNext=()=>clearTimeout(timer);
     const schedule=()=>{
       cancelNext();
-      if(paused || document.hidden || !hero.isConnected || start ||
+      if(paused || !inView || document.hidden || !hero.isConnected || start ||
           caption.contains(document.activeElement))return;
       timer=setTimeout(()=>slide(index+1),slideDelay);
     };
     const setPaused=state=>{
       paused=state;
-      hero.classList.toggle("motion-paused",paused);
       const label=paused?"Diashow starten":"Diashow pausieren";
       rotation.setAttribute("aria-label",label);
       rotation.title=label;
@@ -227,29 +188,86 @@ function init(params){
     on(document,"visibilitychange",schedule);
     on(window,"pagehide",cancelNext);
     on(window,"pageshow",schedule);
-    on(reduced,"change",()=>setPaused(reduced.matches));
+    on(reduced,"change",()=>{
+      if(reduced.matches)fade?.finish();
+      setPaused(reduced.matches);
+    });
+    if("IntersectionObserver" in window){
+      const visibility=new IntersectionObserver(([entry])=>{
+        const visible=entry.isIntersecting && entry.intersectionRatio>=.5;
+        if(inView===visible)return;
+        inView=visible;
+        schedule();
+      },{threshold:[0,.5]});
+      visibility.observe(hero);
+      controller.signal.addEventListener("abort",()=>visibility.disconnect(),{once:true});
+    }
     on(caption,"focusin",cancelNext);
     on(caption,"focusout",()=>queueMicrotask(schedule));
     on(hero,"touchcancel",()=>{start=null;schedule();},{passive:true});
-    controller.signal.addEventListener("abort",cancelNext,{once:true});
+    controller.signal.addEventListener("abort",()=>{
+      ++revision;
+      cancelNext();
+      fade?.cancel();
+    },{once:true});
+    // Keep an opaque photograph behind each incoming frame. The old
+    // image stays in place until the next one has loaded and decoded.
+    let requested=0, revision=0, fade;
     const slide=i=>{
-      index=(i+images.length)%images.length;
-      if(count)count.textContent=String(index+1).padStart(2,"0");
-      images.forEach((img,n)=>{
-        const visible=n===index;
-        img.classList.toggle("is-active",visible);
-        img.setAttribute("aria-hidden",String(!visible));
-        copies[n].hidden=!visible;
-        dots[n].setAttribute("aria-pressed",String(visible));
-      });
-      schedule();
+      cancelNext();
+      const id=++revision;
+      requested=(i+images.length)%images.length;
+      const next=requested;
+      const incoming=images[next];
+      const display=()=>{
+        if(id!==revision || !hero.isConnected)return;
+        if(!incoming.naturalWidth && next!==index){
+          requested=index;
+          schedule();
+          return;
+        }
+        const previous=images[index];
+        const changing=index!==next;
+        if(changing)fade?.cancel();
+        index=next;
+        if(count)count.textContent=String(index+1).padStart(2,"0");
+        images.forEach((img,n)=>{
+          const visible=n===index;
+          if(changing)img.classList.remove("is-under");
+          img.classList.toggle("is-active",visible);
+          img.setAttribute("aria-hidden",String(!visible));
+          copies[n].hidden=!visible;
+          dots[n].setAttribute("aria-pressed",String(visible));
+        });
+        if(changing && !reduced.matches && incoming.animate){
+          previous.classList.add("is-under");
+          const transition=incoming.animate([{opacity:0},{opacity:1}],{
+            duration:650,easing:"cubic-bezier(.35,0,.25,1)"
+          });
+          fade=transition;
+          transition.onfinish=transition.oncancel=()=>{
+            if(fade===transition){
+              previous.classList.remove("is-under");
+              fade=null;
+            }
+          };
+        }
+        schedule();
+      };
+      if(next===index)display();
+      else if(incoming.decode)incoming.decode().then(display,display);
+      else if(incoming.complete)display();
+      else {
+        on(incoming,"load",display,{once:true});
+        on(incoming,"error",display,{once:true});
+      }
     };
     dots.forEach((dot,i)=>on(dot,"click",()=>slide(i)));
-    on($(".prev"),"click",()=>slide(index-1));on($(".next"),"click",()=>slide(index+1));
+    on($(".prev"),"click",()=>slide(requested-1));on($(".next"),"click",()=>slide(requested+1));
     on(hero,"keydown",e=>{
       if(e.key==="ArrowLeft"||e.key==="ArrowRight"){
-        e.preventDefault();slide(index+(e.key==="ArrowLeft"?-1:1));
-        if(e.target.closest(".slide-copy")) dots[index].focus();
+        e.preventDefault();slide(requested+(e.key==="ArrowLeft"?-1:1));
+        if(e.target.closest(".slide-copy")) dots[requested].focus();
       }
     });
     on(hero,"touchstart",e=>{cancelNext();start=e.touches.length===1?e.touches[0]:null;},{passive:true});
@@ -257,7 +275,7 @@ function init(params){
       if(!start){schedule();return;}
       const dx=e.changedTouches[0].clientX-start.clientX;
       const dy=e.changedTouches[0].clientY-start.clientY;
-      if(Math.abs(dx)>50&&Math.abs(dx)>Math.abs(dy)*1.8)slide(index+(dx<0?1:-1));
+      if(Math.abs(dx)>50&&Math.abs(dx)>Math.abs(dy)*1.8)slide(requested+(dx<0?1:-1));
       start=null;schedule();
     },{passive:true});
     setPaused(paused);
@@ -265,6 +283,7 @@ function init(params){
   } else if(!["impressum","datenschutz","kontakt"].includes(page))activate("leistungen");
   const filters=$$("[data-category]");
   filters.forEach(btn=>on(btn,"click",()=>{
+    $$(".cards.catalog .card").forEach(showNow);
     filters.forEach(b=>b.setAttribute("aria-pressed",String(b===btn)));
     $$("[data-group]").forEach(card=>{card.hidden=btn.dataset.category!=="Alle"&&card.dataset.group!==btn.dataset.category;});
   }));
